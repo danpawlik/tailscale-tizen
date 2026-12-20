@@ -40,7 +40,7 @@ is required.
 - **Tizen Studio 5.x or newer** with the TV CLI tools.
   See [Installing TV SDK](https://developer.samsung.com/smarttv/develop/getting-started/setting-up-sdk/installing-tv-sdk.html).
   We use `tools/tizen-core/tz` (the newer Go-based CLI) and `tools/sdb`.
-- **.NET 8 SDK** with the **Tizen workload**.
+- **.NET 8 SDK** with the **Tizen workload** (the app targets Tizen 6.5 / API Level 9 via `tizen90`).
   Install the SDK from your distro or
   [microsoft.com](https://dotnet.microsoft.com/), then the workload:
   ```sh
@@ -173,7 +173,7 @@ No raw sockets, no TUN, no root.
 
 ```
 Tailscale/                .NET (NUI) Tizen TV app
-├── Tailscale.csproj      net6.0-tizen8.0
+├── Tailscale.csproj      tizen90 (Tizen 6.5 / API 9)
 ├── tizen-manifest.xml    package id, privileges, app type
 ├── Program.cs            UI, tailscaled subprocess, view transitions
 ├── LocalApi.cs           HTTP-over-AF_UNIX client for tailscaled
@@ -181,7 +181,21 @@ Tailscale/                .NET (NUI) Tizen TV app
 └── shared/res/           logo + icon assets
 Makefile
 NOTES.md
+TIZEN-6.5-LLM-HANDOFF.md   context pack to paste into another LLM
 ```
+
+## Tested hardware
+
+- Samsung QE55Q67BAUXXH smart TV
+- Tizen 6.5 (`platform_version:6.5`), ARMv7 (`cpu_arch:armv7`)
+- Tizen .NET API Level 9 (TizenFX 9.0.0.16760)
+- Developer Mode enabled via `sdb`; the default test-signed TPK from
+  `dotnet build` installed and launched on this TV. Samsung-issued
+  DUID-bound certificates may still be required on other TVs or for
+  non-dev-mode installs.
+
+See [TIZEN-6.5-LLM-HANDOFF.md](./TIZEN-6.5-LLM-HANDOFF.md) for a concise
+context pack aimed at another LLM working on this repo.
 
 ## Limitations
 
@@ -190,5 +204,4 @@ NOTES.md
   doesn't grant the privileges that would require.)
 - The app icon and login screen are minimal -- this is a starter
   version.
-- Tested on a 32" Samsung Full HD F6000F TV running Tizen 8.0 (ARMv7).
-  Other Samsung TV models in dev mode should work but are unverified.
+- Other Samsung TV models in dev mode should work but are unverified.

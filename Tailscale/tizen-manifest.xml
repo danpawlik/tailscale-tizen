@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns="http://tizen.org/ns/packages" api-version="8.0" package="com.tailscale.tailscale" version="0.1.0">
+<manifest xmlns="http://tizen.org/ns/packages" api-version="6.5" package="com.tailscale.tailscale" version="0.1.0">
   <profile name="tv" />
   <ui-application appid="com.tailscale.tailscale"
                   exec="Tailscale.dll"
@@ -7,7 +7,7 @@
                   multiple="false"
                   taskmanage="true"
                   nodisplay="false"
-                  api-version="11">
+                  api-version="9">
     <label>Tailscale</label>
     <icon>Tailscale.png</icon>
     <splash-screens />

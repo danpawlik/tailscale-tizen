@@ -24,7 +24,7 @@ TS_DIST_P12    ?= $(HOME)/tizen-studio-data/keystore/tv-samsung/distributor.p12
 
 APP_ID    := com.tailscale.tailscale
 APP_VER   := 0.1.0
-TPK_BUILT := Tailscale/bin/Debug/net6.0-tizen8.0/$(APP_ID)-$(APP_VER).tpk
+TPK_BUILT := Tailscale/bin/Debug/tizen90/$(APP_ID)-$(APP_VER).tpk
 TPK_OUT   := Tailscale.signed.tpk
 
 GO_ENV := CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7

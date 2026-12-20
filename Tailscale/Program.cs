@@ -2,9 +2,10 @@ using System;
 using System.Diagnostics;
 using System.Linq;
 using System.Net;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Text.Json.Nodes;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using QRCoder;
@@ -406,13 +407,22 @@ namespace Tailscale
             {
                 StageBinaries();
                 StartTailscaled();
-                await Task.Delay(750);
                 _api = new LocalApi(_socket);
+                // tailscaled binds its LocalAPI socket after initial engine
+                // setup; wait for it instead of racing startup.
+                for (int attempt = 0; ; attempt++)
+                {
+                    try { await _api.Start(); break; }
+                    catch (SocketException ex) when (attempt < 40)
+                    {
+                        if (attempt == 0) Diag("Start waiting for socket: " + ex.Message);
+                        await Task.Delay(250);
+                    }
+                }
                 // Always Start the engine so we'll receive accurate state
                 // updates (Stopped vs NeedsLogin vs Running). We do NOT call
                 // StartLoginInteractive here -- the user has to ask for it via
                 // the "Log in" button.
-                try { await _api.Start(); } catch (Exception ex) { Diag("Start: " + ex.Message); }
                 await WatchBus();
             }
             catch (Exception ex)
@@ -464,40 +474,59 @@ namespace Tailscale
         {
             Diag("opening watch-ipn-bus");
 
-            await foreach (var notify in _api.WatchIPNBus(mask: 7))
+            await foreach (var line in _api.WatchIPNBus(mask: 7))
             {
-                string browseUrl = notify["BrowseToURL"]?.GetValue<string>();
-                if (!string.IsNullOrEmpty(browseUrl) && browseUrl != _authUrl)
+                JsonDocument doc;
+                try { doc = JsonDocument.Parse(line); }
+                catch { continue; }
+                using (doc)
                 {
-                    _authUrl = browseUrl;
-                    Diag("BrowseToURL = " + browseUrl);
-                    if (_userWantsQR) ShowQR(browseUrl);
-                }
+                    var notify = doc.RootElement;
+                    if (notify.ValueKind != JsonValueKind.Object) continue;
 
-                if (notify["Prefs"] is JsonNode prefsNode) ApplyPrefs(prefsNode);
+                    if (notify.TryGetProperty("BrowseToURL", out var browseNode) &&
+                        browseNode.ValueKind == JsonValueKind.String)
+                    {
+                        string browseUrl = browseNode.GetString();
+                        if (!string.IsNullOrEmpty(browseUrl) && browseUrl != _authUrl)
+                        {
+                            _authUrl = browseUrl;
+                            Diag("BrowseToURL = " + browseUrl);
+                            if (_userWantsQR) ShowQR(browseUrl);
+                        }
+                    }
 
-                if (notify["State"] is JsonNode stateNode)
-                {
-                    int s = stateNode.GetValue<int>();
-                    string name = StateName(s);
-                    Diag("ipn State=" + name + " (" + s + ")");
-                    _state = name;
-                    HandleState(name);
+                    if (notify.TryGetProperty("Prefs", out var prefsNode) &&
+                        prefsNode.ValueKind == JsonValueKind.Object)
+                        ApplyPrefs(prefsNode);
+
+                    if (notify.TryGetProperty("State", out var stateNode) &&
+                        stateNode.ValueKind == JsonValueKind.Number &&
+                        stateNode.TryGetInt32(out int s))
+                    {
+                        string name = StateName(s);
+                        Diag("ipn State=" + name + " (" + s + ")");
+                        _state = name;
+                        HandleState(name);
+                    }
                 }
             }
         }
 
-        private void ApplyPrefs(JsonNode prefs)
+        private void ApplyPrefs(JsonElement prefs)
         {
             try
             {
-                _wantRunning = prefs["WantRunning"]?.GetValue<bool>() ?? false;
+                _wantRunning = prefs.TryGetProperty("WantRunning", out var wantNode) &&
+                               wantNode.ValueKind == JsonValueKind.True;
                 bool exit = false;
-                if (prefs["AdvertiseRoutes"] is JsonArray routes)
+                if (prefs.TryGetProperty("AdvertiseRoutes", out var routesNode) &&
+                    routesNode.ValueKind == JsonValueKind.Array)
                 {
-                    foreach (var r in routes)
+                    foreach (var r in routesNode.EnumerateArray())
                     {
-                        string s = r?.GetValue<string>();
+                        if (r.ValueKind != JsonValueKind.String) continue;
+                        string s = r.GetString();
                         if (s == "0.0.0.0/0" || s == "::/0") { exit = true; break; }
                     }
                 }
@@ -550,20 +579,34 @@ namespace Tailscale
         {
             try
             {
-                JsonNode status = await _api.Status();
-                string ver = status["Version"]?.GetValue<string>();
-                if (!string.IsNullOrEmpty(ver)) _tailscaledVersion = ver;
-                JsonNode self = status["Self"];
-                string host = self?["HostName"]?.GetValue<string>() ?? "";
-                string dns = self?["DNSName"]?.GetValue<string>() ?? "";
-                string v4 = "", v6 = "";
-                if (self?["TailscaleIPs"] is JsonArray ips)
+                using var doc = JsonDocument.Parse(await _api.Status());
+                var status = doc.RootElement;
+                if (status.TryGetProperty("Version", out var versionNode) &&
+                    versionNode.ValueKind == JsonValueKind.String)
                 {
-                    foreach (var ip in ips)
+                    string ver = versionNode.GetString();
+                    if (!string.IsNullOrEmpty(ver)) _tailscaledVersion = ver;
+                }
+                string host = "", dns = "", v4 = "", v6 = "";
+                if (status.TryGetProperty("Self", out var self) &&
+                    self.ValueKind == JsonValueKind.Object)
+                {
+                    if (self.TryGetProperty("HostName", out var hostNode) &&
+                        hostNode.ValueKind == JsonValueKind.String)
+                        host = hostNode.GetString() ?? "";
+                    if (self.TryGetProperty("DNSName", out var dnsNode) &&
+                        dnsNode.ValueKind == JsonValueKind.String)
+                        dns = dnsNode.GetString() ?? "";
+                    if (self.TryGetProperty("TailscaleIPs", out var ipNodes) &&
+                        ipNodes.ValueKind == JsonValueKind.Array)
                     {
-                        string s = ip?.GetValue<string>();
-                        if (string.IsNullOrEmpty(s)) continue;
-                        if (s.Contains(":")) v6 = s; else v4 = s;
+                        foreach (var ip in ipNodes.EnumerateArray())
+                        {
+                            if (ip.ValueKind != JsonValueKind.String) continue;
+                            string s = ip.GetString();
+                            if (string.IsNullOrEmpty(s)) continue;
+                            if (s.Contains(":")) v6 = s; else v4 = s;
+                        }
                     }
                 }
                 string trimmed = !string.IsNullOrEmpty(dns) ? dns.TrimEnd('.') : host;
@@ -592,16 +635,10 @@ namespace Tailscale
                 Diag("log in button");
                 _userWantsQR = true;
                 RunOnUi(() => _loggedOutStatus.Text = "Requesting login URL…");
-                var prefs = new JsonObject
-                {
-                    ["WantRunning"] = true,
-                    ["WantRunningSet"] = true,
-                    ["Hostname"] = "tizen-tv",
-                    ["HostnameSet"] = true,
-                    ["ControlURL"] = "https://controlplane.tailscale.com",
-                    ["ControlURLSet"] = true,
-                };
-                await _api.EditPrefs(prefs);
+                await _api.EditPrefs(
+                    "{\"WantRunning\":true,\"WantRunningSet\":true," +
+                    "\"Hostname\":\"tizen-tv\",\"HostnameSet\":true," +
+                    "\"ControlURL\":\"https://controlplane.tailscale.com\",\"ControlURLSet\":true}");
                 await _api.StartLoginInteractive();
             }
             catch (Exception ex)
@@ -617,12 +654,9 @@ namespace Tailscale
             {
                 bool desired = !_wantRunning;
                 Diag("connect button: WantRunning=" + desired);
-                var prefs = new JsonObject
-                {
-                    ["WantRunning"] = desired,
-                    ["WantRunningSet"] = true,
-                };
-                await _api.EditPrefs(prefs);
+                await _api.EditPrefs(desired
+                    ? "{\"WantRunning\":true,\"WantRunningSet\":true}"
+                    : "{\"WantRunning\":false,\"WantRunningSet\":true}");
             }
             catch (Exception ex) { Diag("OnConnectClicked: " + ex); }
         }
@@ -633,15 +667,9 @@ namespace Tailscale
             {
                 bool desired = !_exitNodeOn;
                 Diag("exit node button: advertising=" + desired);
-                JsonArray routes = desired
-                    ? new JsonArray("0.0.0.0/0", "::/0")
-                    : new JsonArray();
-                var prefs = new JsonObject
-                {
-                    ["AdvertiseRoutes"] = routes,
-                    ["AdvertiseRoutesSet"] = true,
-                };
-                await _api.EditPrefs(prefs);
+                await _api.EditPrefs(desired
+                    ? "{\"AdvertiseRoutes\":[\"0.0.0.0/0\",\"::/0\"],\"AdvertiseRoutesSet\":true}"
+                    : "{\"AdvertiseRoutes\":[],\"AdvertiseRoutesSet\":true}");
             }
             catch (Exception ex) { Diag("OnExitNodeClicked: " + ex); }
         }
